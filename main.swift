@@ -214,6 +214,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var tapFoundDisabled = false
     var switchLog: [String] = []
     var secureOwner: String?
+    var securePID: pid_t?
     var lastSwitchNote = "—"
     var fnDown = false
     var fnUsedAsModifier = false
@@ -882,19 +883,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     // Кто держит защищённый ввод. Пока он включён (поле пароля, а иногда
-    // и приложение, забывшее его выключить), система не отдаёт нажатия никому
-    func secureInputOwner() -> String? {
+    // и приложение, оставившее курсор в таком поле в фоновом окне), система
+    // не отдаёт перехвату буквенные нажатия; модификаторы, в том числе Fn,
+    // приходят. Владельца берём из реестра IOKit: словарь сеанса
+    // CoreGraphics его не содержит, и в версии 6.3 виновником каждый раз
+    // называлось приложение, которое просто было впереди
+    func secureInputPID() -> pid_t? {
         guard IsSecureEventInputEnabled() else { return nil }
-        guard let session = CGSessionCopyCurrentDictionary() as? [String: Any],
-              let pid = session["kCGSSessionSecureInputPID"] as? Int, pid > 0 else { return "неизвестное приложение" }
-        return NSRunningApplication(processIdentifier: pid_t(pid))?.localizedName ?? "процесс \(pid)"
+        let root = IORegistryGetRootEntry(kIOMainPortDefault)
+        defer { IOObjectRelease(root) }
+        guard let users = IORegistryEntryCreateCFProperty(root, "IOConsoleUsers" as CFString,
+                                                          kCFAllocatorDefault, 0)?.takeRetainedValue() as? [[String: Any]] else { return 0 }
+        for user in users {
+            if let pid = user["kCGSSessionSecureInputPID"] as? Int, pid > 0 { return pid_t(pid) }
+        }
+        return 0
+    }
+
+    // «Google Chrome», окно «Zoho Accounts»: по названию окна видно, где
+    // остался курсор в поле пароля
+    func secureInputOwner(_ pid: pid_t) -> String {
+        guard pid > 0 else { return "неизвестное приложение" }
+        let name = NSRunningApplication(processIdentifier: pid)?.localizedName ?? "процесс \(pid)"
+        var windowRef: CFTypeRef?
+        var titleRef: CFTypeRef?
+        let app = AXUIElementCreateApplication(pid)
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &windowRef) == .success,
+              let window = windowRef, CFGetTypeID(window) == AXUIElementGetTypeID(),
+              AXUIElementCopyAttributeValue(window as! AXUIElement, kAXTitleAttribute as CFString, &titleRef) == .success,
+              let title = titleRef as? String, !title.isEmpty else { return "«\(name)»" }
+        let short = title.count > 60 ? String(title.prefix(60)) + "…" : title
+        return "«\(name)», окно «\(short)»"
     }
 
     func checkTapHealth() {
-        let owner = secureInputOwner()
-        if owner != secureOwner {
-            secureOwner = owner
-            noteSwitch(owner.map { "защищённый ввод включён: «\($0)», нажатия системой не отдаются" }
+        // В журнал пишем только смену владельца, а не каждую проверку
+        let pid = secureInputPID()
+        if pid != securePID {
+            securePID = pid
+            secureOwner = pid.map { secureInputOwner($0) }
+            noteSwitch(secureOwner.map { "защищённый ввод включён: \($0). Автоисправление ждёт, Fn работает" }
                        ?? "защищённый ввод выключен")
         }
         guard let tap = eventTap else { return }
@@ -952,7 +980,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                                 "com.apple.HIToolbox" as CFString) as? Int ?? -1
         var text = """
         перехват клавиатуры: \(eventTap == nil ? "НЕТ (нужен Мониторинг ввода)" : (tapIsActive ? "работает, нажатия на время замены придерживаются" : "работает только на чтение (нужен Универсальный доступ)"))
-        защищённый ввод: \(secureOwner.map { "ВКЛЮЧЁН, держит «\($0)»" } ?? "выключен")
+        защищённый ввод: \(secureOwner.map { "ВКЛЮЧЁН, держит \($0)" } ?? "выключен")
         последнее переключение: \(lastSwitchNote)
         придержано нажатий за всё время: \(gate.heldCount)
         подпись приложения: \(signatureState)
@@ -1150,10 +1178,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.representedObject = sourceID(source)
             item.state = sourceID(source) == currentID ? .on : .off
         }
-        if let owner = secureInputOwner() {
-            let text = "Защищённый ввод: «\(owner)». Пока он включён, Fn и исправление не работают"
+        if let pid = secureInputPID() {
+            let text = "Автоисправление ждёт: защищённый ввод держит \(secureInputOwner(pid))"
             let warn = action(text, #selector(openSwitchLog), icon: "lock",
-                              tooltip: "Система не отдаёт нажатия, пока приложение держит защищённый ввод. Обычно помогает закрыть поле пароля или это приложение")
+                              tooltip: "В этом окне курсор стоит в поле пароля, и система не отдаёт буквенные нажатия никому. Щёлкните в окне мимо поля или закройте вкладку. Fn при этом работает")
             warn.attributedTitle = NSAttributedString(string: text, attributes: [
                 .font: NSFont.systemFont(ofSize: 13, weight: .medium), .foregroundColor: NSColor.systemOrange])
         }
