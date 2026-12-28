@@ -236,5 +236,17 @@ do {
     check(strokesAfterLastSpace([a, space]).isEmpty, "хвост кончился пробелом — слово не начато")
 }
 
+do {
+    let none: [String] = []
+    check(isPasswordField(subrole: "AXSecureTextField", hints: none), "нативное поле пароля узнаётся по подроли")
+    check(isPasswordField(subrole: nil, hints: ["Введите Пароль"]), "веб-поле пароля узнаётся по подсказке")
+    check(!isPasswordField(subrole: "AXSearchField", hints: ["Поиск"]), "поле поиска не считается паролем")
+    let kept = withoutPasswordFields(["com.apple.mail:AXText:AXSecureTextField": "ru",
+                                      "com.apple.mail:AXText:AXSearchField": "en",
+                                      "com.apple.mail:AXText": "ru"])
+    check(kept.keys.sorted() == ["com.apple.mail:AXText", "com.apple.mail:AXText:AXSearchField"],
+          "из запомненного убираются только поля пароля")
+}
+
 print(failures == 0 ? "Все тесты пройдены: \(checks)" : "Провалено \(failures) из \(checks)")
 exit(failures == 0 ? 0 : 1)

@@ -295,6 +295,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             try? SMAppService.mainApp.register()
         }
 
+        let savedLayouts = Settings.shared.fieldLayouts
+        let cleaned = withoutPasswordFields(savedLayouts)
+        if cleaned.count != savedLayouts.count { Settings.shared.fieldLayouts = cleaned }
+
         buildGlowWindows()
         buildStatusItem()
         capsOn = NSEvent.modifierFlags.contains(.capsLock)
@@ -558,21 +562,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // не видно, что произошло, и пароль молча портится. Нативные поля даёт
     // secure input, веб-поля определяются по подроли и подсказкам
     func isSecureFieldFocused() -> Bool {
-        if IsSecureEventInputEnabled() { return true }
+        IsSecureEventInputEnabled() || isPasswordFieldFocused()
+    }
+
+    // Только само поле, без secure input: его может держать чужое фоновое
+    // окно, и тогда автоматика раскладки молчала бы во всех приложениях
+    func isPasswordFieldFocused() -> Bool {
         guard let element = focusedElement() else { return false }
         func attribute(_ name: String) -> String? {
             var ref: CFTypeRef?
             guard AXUIElementCopyAttributeValue(element, name as CFString, &ref) == .success else { return nil }
             return ref as? String
         }
-        if attribute(kAXSubroleAttribute as String) == "AXSecureTextField" { return true }
         let hints = [kAXRoleDescriptionAttribute as String, kAXPlaceholderValueAttribute as String,
                      kAXTitleAttribute as String, kAXDescriptionAttribute as String]
-        for name in hints {
-            guard let value = attribute(name)?.lowercased() else { continue }
-            if value.contains("secure") || value.contains("password") || value.contains("пароль") { return true }
-        }
-        return false
+        return isPasswordField(subrole: attribute(kAXSubroleAttribute as String),
+                               hints: hints.lazy.compactMap { attribute($0) })
     }
 
     func focusedElement() -> AXUIElement? {
@@ -781,6 +786,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // превращалось в «[очу»
     func select(_ source: TISInputSource, why: String) {
         guard sourceID(source) != currentLayoutFullID() else { return }
+        // Под звёздочками смены раскладки не видно, и пароль молча набирается
+        // не теми буквами. Здесь раскладку выбирает только человек
+        guard !isPasswordFieldFocused() else {
+            noteSwitch("авто «\(why)» отменено: поле для пароля")
+            return
+        }
         let now = ProcessInfo.processInfo.systemUptime
         // Человек только что выбрал раскладку сам (Fn или меню). Если в эту
         // секунду сменится роль поля, автоматика вернула бы старую, и это
@@ -837,7 +848,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func rememberFieldLayout() {
-        guard Settings.shared.perFieldLayout, !restoringLayout, let key = focusedFieldKey() else { return }
+        guard Settings.shared.perFieldLayout, !restoringLayout, !isPasswordFieldFocused(),
+              let key = focusedFieldKey() else { return }
         var map = Settings.shared.fieldLayouts
         map[key] = currentLayoutFullID()
         Settings.shared.fieldLayouts = map

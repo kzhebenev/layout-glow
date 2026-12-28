@@ -9,6 +9,21 @@ struct Stroke {
     let caps: Bool
 }
 
+// MARK: - Поля для паролей
+
+func isPasswordField<S: Sequence>(subrole: String?, hints: S) -> Bool where S.Element == String {
+    if subrole == "AXSecureTextField" { return true }
+    return hints.contains {
+        let hint = $0.lowercased()
+        return hint.contains("secure") || hint.contains("password") || hint.contains("пароль")
+    }
+}
+
+// До 6.5 раскладка запоминалась и для полей пароля
+func withoutPasswordFields(_ layouts: [String: String]) -> [String: String] {
+    layouts.filter { !$0.key.hasSuffix(":AXSecureTextField") }
+}
+
 // MARK: - Удержание ввода на время замены
 
 // Замена слова занимает до полусекунды: стереть, вставить, дождаться
